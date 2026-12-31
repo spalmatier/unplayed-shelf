@@ -6,6 +6,9 @@ Usage:
     python unplayed_covers.py USERNAME
     python unplayed_covers.py USERNAME --save      (also download the image files)
     python unplayed_covers.py USERNAME --expansions
+    python unplayed_covers.py USERNAME --skip-played-base
+        (drop expansions of, and sets that integrate with, games you have played;
+         titles are also compared; with --csv that guess is the only check)
     python unplayed_covers.py --csv collection.csv  (no token needed, no covers)
 
 The gallery page includes code to paste into GeekLists, forums or elsewhere.
@@ -29,7 +32,7 @@ import webbrowser
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-API = "https://boardgamegeek.com/xmlapi2/collection"
+API = "https://boardgamegeek.com/xmlapi2/"
 AGENT = "unplayed-covers/1.0"
 HERE = Path(__file__).resolve().parent
 
@@ -50,8 +53,12 @@ def fetch_collection(username, token, expansions=False):
     params = {"username": username, "own": 1, "played": 0}
     if not expansions:
         params["excludesubtype"] = "boardgameexpansion"
+    return api_get("collection", params, token)
+
+
+def api_get(endpoint, params, token):
     request = urllib.request.Request(
-        API + "?" + urllib.parse.urlencode(params),
+        API + endpoint + "?" + urllib.parse.urlencode(params),
         headers={"Authorization": "Bearer " + token, "User-Agent": AGENT},
     )
     for attempt in range(10):
@@ -60,7 +67,7 @@ def fetch_collection(username, token, expansions=False):
                 if response.status == 200:
                     return response.read()
                 # 202 means BGG has queued the request
-                print("BGG is preparing the collection, waiting...")
+                print("BGG is preparing the data, waiting...")
         except urllib.error.HTTPError as err:
             if err.code in (401, 403):
                 sys.exit("BGG refused the token. Check that it is correct and your application is approved.")
@@ -70,7 +77,7 @@ def fetch_collection(username, token, expansions=False):
         except urllib.error.URLError as err:
             sys.exit(f"Could not reach BGG: {err.reason}")
         time.sleep(5 + attempt * 2)
-    sys.exit("BGG did not return the collection in time. Try again in a few minutes.")
+    sys.exit("BGG did not respond in time. Try again in a few minutes.")
 
 
 def parse_games(data):
@@ -95,7 +102,70 @@ def parse_games(data):
     return sorted(games.values(), key=lambda g: g["name"].casefold())
 
 
-def read_csv(path, expansions=False):
+def played_games(username, token):
+    """Ids and names of played games, from the collection and the play log."""
+    data = api_get("collection", {"username": username, "played": 1}, token)
+    played = {g["id"]: g["name"] for g in parse_games(data)}
+    page, seen = 1, 0
+    while True:
+        time.sleep(2)
+        root = ET.fromstring(api_get("plays", {"username": username, "page": page}, token))
+        plays = root.findall("play")
+        for item in root.findall("play/item"):
+            played.setdefault(item.get("objectid"), item.get("name", ""))
+        seen += len(plays)
+        if not plays or seen >= int(root.get("total", "0")):
+            return played
+        page += 1
+
+
+def drop_played_base(games, username, token):
+    """Remove games that expand or integrate with a game this user has played."""
+    played = played_games(username, token)
+    bases, sets = {}, {}
+    ids = [g["id"] for g in games]
+    for start in range(0, len(ids), 20):  # BGG allows 20 ids per request
+        time.sleep(5)
+        root = ET.fromstring(api_get("thing", {"id": ",".join(ids[start:start + 20])}, token))
+        for item in root.findall("item"):
+            bases[item.get("id")] = {
+                link.get("id") for link in item.findall("link")
+                if link.get("type") == "boardgameexpansion" and link.get("inbound") == "true"
+            }
+            sets[item.get("id")] = {
+                link.get("id") for link in item.findall("link")
+                if link.get("type") == "boardgameintegration"
+            }
+    by_title = drop_by_names(games, {name for name in played.values() if name})
+    kept = []
+    for g in games:
+        linked = sorted(bases.get(g["id"], set()) & set(played))
+        combines = sorted(sets.get(g["id"], set()) & set(played))
+        if linked:
+            print(f"Removed: {g['name']} (expands {played[linked[0]]})")
+        elif combines:
+            print(f"Removed: {g['name']} (integrates with {played[combines[0]]})")
+        elif g not in by_title:
+            print(f"Removed: {g['name']} (title matches a game you played)")
+        else:
+            kept.append(g)
+    return kept
+
+
+def drop_by_names(games, played_names):
+    """CSV fallback: guess the base game from the title."""
+    def is_child(name):
+        name = name.casefold()
+        for base in (b.casefold() for b in played_names):
+            if name.startswith((base + ":", base + " - ", base + " \u2013 ")):
+                return True
+            if " " in base and name.endswith(" " + base):
+                return True
+        return False
+    return [g for g in games if not is_child(g["name"])]
+
+
+def read_csv(path, expansions=False, skip_played_base=False):
     """Read the collection CSV downloaded from BGG while logged in."""
     try:
         with open(path, newline="", encoding="utf-8-sig") as handle:
@@ -106,19 +176,27 @@ def read_csv(path, expansions=False):
             rows = list(reader)
     except (OSError, UnicodeDecodeError) as err:
         sys.exit(f"Could not read the CSV: {err}")
-    games, played = {}, set()
+    games, played, played_names = {}, set(), set()
     for row in rows:
         game_id = (row.get("objectid") or "").strip()
         if not game_id.isdigit():
             continue
         if (row.get("numplays") or "0").strip() not in ("", "0"):
             played.add(game_id)
+            played_names.add((row.get("objectname") or "").strip())
         if (row.get("own") or "").strip() != "1":
             continue
         if not expansions and row.get("itemtype") == "expansion":
             continue
         games[game_id] = {"id": game_id, "name": (row.get("objectname") or "Unknown").strip(), "image": ""}
-    return sorted((g for i, g in games.items() if i not in played), key=lambda g: g["name"].casefold())
+    result = sorted((g for i, g in games.items() if i not in played), key=lambda g: g["name"].casefold())
+    if skip_played_base:
+        kept = drop_by_names(result, played_names - {""})
+        for g in result:
+            if g not in kept:
+                print(f"Removed (base game played, guessed from name): {g['name']}")
+        result = kept
+    return result
 
 
 def geek_code(games):
@@ -209,16 +287,21 @@ def main():
     parser.add_argument("--save", action="store_true", help="download the cover files")
     parser.add_argument("--expansions", action="store_true", help="include expansions")
     parser.add_argument("--csv", help="use a downloaded collection CSV instead of the API")
+    parser.add_argument("--skip-played-base", action="store_true",
+                        help="drop expansions and compatible standalone sets of games you have played")
     args = parser.parse_args()
 
     if args.csv:
         username = (args.username or "my collection").strip()
-        games = read_csv(args.csv, args.expansions)
+        games = read_csv(args.csv, args.expansions, args.skip_played_base)
     else:
         username = (args.username or input("BGG username: ")).strip()
         if not username:
             sys.exit("A username is required.")
-        games = parse_games(fetch_collection(username, get_token(), args.expansions))
+        token = get_token()
+        games = parse_games(fetch_collection(username, token, args.expansions))
+        if args.skip_played_base and games:
+            games = drop_played_base(games, username, token)
     if not games:
         print("No unplayed owned games found.")
         return
