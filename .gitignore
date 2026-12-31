@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Unplayed games app
+bgg_token.txt
+*.csv
+unplayed_*.html
+covers_*/
