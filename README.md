@@ -7,8 +7,8 @@ See the games you own on BoardGameGeek (BGG) that you haven't played yet.
 ## Features
 
 - Cover gallery of your unplayed games
-- Include expansions, or hide expansions and compatible sets of games
-  you've already played
+- Include expansions, or hide expansions (including standalone ones)
+  for games you've already played
 - Code to paste into GeekLists or forum posts, with a choice of image size
 - Covers with names, or a cover grid with your choice of covers per row
 - Plain list of names and links
