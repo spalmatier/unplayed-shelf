@@ -24,7 +24,7 @@ const PAGE = String.raw`<!DOCTYPE html>
 <form id="form">
   <label>BGG username <input type="text" id="user" required></label>
   <label><input type="checkbox" id="exp"> Include expansions</label>
-  <label><input type="checkbox" id="skip"> Hide expansions and compatible sets of games I've played</label>
+  <label><input type="checkbox" id="skip"> Hide expansions, including standalone ones, for games I've played</label>
   <button id="go">Show my games</button>
 </form>
 <p id="status" role="status"></p>
